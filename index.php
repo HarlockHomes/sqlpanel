@@ -254,6 +254,8 @@
             cursor: pointer;
             border-radius: 3px;
             font-size: 11px;
+            min-width: 28px;
+            text-align: center;
         }
         .page-btn.active {
             background: var(--accent);
@@ -263,6 +265,21 @@
         .page-btn:hover:not(.active) {
             border-color: var(--accent);
         }
+        .page-btn.disabled { opacity: 0.3; cursor: not-allowed; pointer-events: none; }
+        .modal-action-bar { padding: 10px 15px; display: flex; align-items: center; gap: 10px; }
+        .modal-search { background: #1a1d21; border: 1px solid var(--border); border-radius: 4px; padding: 6px 10px; color: #fff; font-size: 12px; width: 220px; }
+        .modal-size-select {
+            background: #1a1d21;
+            border: 1px solid var(--border);
+            color: var(--text-dim);
+            font-size: 11px;
+            padding: 2px 8px;
+            border-radius: 4px;
+            margin-left: 10px;
+            cursor: pointer;
+            outline: none;
+        }
+        .modal-size-select:hover { border-color: var(--accent); }
 
         .form-item { margin-bottom: 15px; }
         .form-item label { display: block; margin-bottom: 8px; color: var(--text-dim); font-size: 13px; }
@@ -474,13 +491,35 @@
             return true;
         }
 
-        function renderModalPagination(totalPages, currentPage, funcTemplate) {
-            if (totalPages <= 1) return '';
-            let html = '<div class="modal-pagination">';
-            for (let i = 1; i <= totalPages; i++) {
-                const callFunc = funcTemplate.replace('%p%', i);
-                html += `<span class="page-btn ${i === currentPage ? 'active' : ''}" onclick="${callFunc}">${i}</span>`;
+        function renderModalPagination(totalPages, currentPage, funcTemplate, currentSize = 0, sizeFunc = '') {
+            if (totalPages <= 1 && !sizeFunc) return '';
+            let html = '<div class="modal-pagination" style="margin-top:0; border-top:none; padding-top:0;">';
+            
+            if (totalPages > 1) {
+                // Previous Arrow
+                const prevCall = currentPage > 1 ? funcTemplate.replace('%p%', currentPage - 1) : '';
+                html += `<span class="page-btn ${currentPage === 1 ? 'disabled' : ''}" onclick="${prevCall}">&lt;</span>`;
+
+                for (let i = 1; i <= totalPages; i++) {
+                    const callFunc = funcTemplate.replace('%p%', i);
+                    html += `<span class="page-btn ${i === currentPage ? 'active' : ''}" onclick="${callFunc}">${i}</span>`;
+                }
+
+                // Next Arrow
+                const nextCall = currentPage < totalPages ? funcTemplate.replace('%p%', currentPage + 1) : '';
+                html += `<span class="page-btn ${currentPage === totalPages ? 'disabled' : ''}" onclick="${nextCall}">&gt;</span>`;
             }
+
+            if (sizeFunc) {
+                const sizes = [10, 20, 50, 100];
+                const onchangeCode = sizeFunc.replace('%s%', 'this.value');
+                html += `<select class="modal-size-select" onchange="${onchangeCode}">`;
+                sizes.forEach(s => {
+                    html += `<option value="${s}" ${currentSize == s ? 'selected' : ''}>${s} / page</option>`;
+                });
+                html += `</select>`;
+            }
+
             html += '</div>';
             return html;
         }
@@ -800,8 +839,8 @@
             overlay.style.display = 'flex';
         }
 
-        async function showBackupManager(dbName, page = 1) {
-            if(!checkEngine()) return; // 拦截操作
+        async function showBackupManager(dbName, page = 1, keyword = '', pageSize = 10) {
+            if(!checkEngine()) return;
             const overlay = document.getElementById('modal-overlay');
             const modal = overlay.querySelector('.modal');
             modal.style.width = '900px'; 
@@ -810,8 +849,12 @@
             overlay.style.display = 'flex';
 
             const res = await request('list_backups&db=' + dbName);
-            const pageSize = 8;
-            const items = res.data || [];
+            let items = res.data || [];
+            
+            if (keyword) {
+                items = items.filter(i => i.filename.toLowerCase().includes(keyword.toLowerCase()) || (i.note && i.note.toLowerCase().includes(keyword.toLowerCase())));
+            }
+
             const total = items.length;
             const totalPages = Math.ceil(total / pageSize);
             const start = (page - 1) * pageSize;
@@ -821,6 +864,8 @@
                 <div class="modal-action-bar">
                     <button class="btn btn-green" onclick="backupNow('${dbName}')">备 份</button>
                     <div style="flex-grow:1"></div>
+                    <input type="text" class="modal-search" placeholder="搜索备份或备注..." value="${keyword}" 
+                        onkeyup="if(event.keyCode==13) showBackupManager('${dbName}', 1, this.value, ${pageSize})">
                     <div style="color:var(--text-dim); font-size:12px;">自动存储路径: G:/xampp/mysql/backups</div>
                 </div>
                 <div style="background:#212529; border:1px solid var(--border); border-radius:4px; margin:0 15px;">
@@ -863,8 +908,8 @@
             }
             html += `</tbody></table>
                     <div style="padding:10px; display:flex; justify-content:space-between; align-items:center;">
-                        <div style="color:var(--text-dim); font-size:11px;">共 ${total} 条数据</div>
-                        ${renderModalPagination(totalPages, page, `showBackupManager('${dbName}', %p%)`)}
+                        <div style="color:var(--text-dim); font-size:11px;">共 ${total} 条数据 ${keyword ? '(已过滤)' : ''}</div>
+                        ${renderModalPagination(totalPages, page, `showBackupManager('${dbName}', %p%, '${keyword}', ${pageSize})`, pageSize, `showBackupManager('${dbName}', 1, '${keyword}', %s%)`)}
                     </div>
                 </div>`;
             document.getElementById('modal-content').innerHTML = html;
@@ -879,17 +924,21 @@
             }
         }
 
-        async function showImportManager(dbName, page = 1) {
+        async function showImportManager(dbName, page = 1, keyword = '', pageSize = 10) {
             const overlay = document.getElementById('modal-overlay');
             const modal = overlay.querySelector('.modal');
-            modal.style.width = '850px'; 
+            modal.style.width = '900px'; 
             document.getElementById('modal-title').innerText = `从文件导入数据库 [${dbName}]`;
             document.getElementById('modal-content').innerHTML = `正在加载...`;
             overlay.style.display = 'flex';
 
             const res = await request('list_backups'); 
-            const pageSize = 10;
-            const items = res.data || [];
+            let items = res.data || [];
+
+            if (keyword) {
+                items = items.filter(i => i.filename.toLowerCase().includes(keyword.toLowerCase()) || (i.note && i.note.toLowerCase().includes(keyword.toLowerCase())));
+            }
+
             const total = items.length;
             const totalPages = Math.ceil(total / pageSize);
             const start = (page - 1) * pageSize;
@@ -899,7 +948,11 @@
                 <div class="modal-action-bar" style="justify-content:space-between">
                     <div style="display:flex; gap:10px;">
                         <button class="btn btn-outline" onclick="triggerUpload()">从本地上传</button>
-                        <button class="btn btn-outline" onclick="loadList()">刷新列表</button>
+                        <button class="btn btn-outline" onclick="showImportManager('${dbName}')">刷新列表</button>
+                    </div>
+                    <div style="display:flex; gap:10px;">
+                        <input type="text" class="modal-search" placeholder="搜索备份文件名..." value="${keyword}" 
+                            onkeyup="if(event.keyCode==13) showImportManager('${dbName}', 1, this.value, ${pageSize})">
                     </div>
                 </div>
                 <div style="background:#212529; border:1px solid var(--border); border-radius:4px; margin:0 15px;">
@@ -909,12 +962,13 @@
                                 <th>文件名</th>
                                 <th>修改时间</th>
                                 <th>大小</th>
+                                <th>备注</th>
                                 <th style="text-align:right">操作</th>
                             </tr>
                         </thead>
                         <tbody>`;
             if(pageData.length === 0) {
-                html += `<tr><td colspan="4" style="text-align:center;padding:20px;color:var(--text-dim)">暂无记录</td></tr>`;
+                html += `<tr><td colspan="5" style="text-align:center;padding:20px;color:var(--text-dim)">暂无记录</td></tr>`;
             } else {
                 pageData.forEach(item => {
                     html += `
@@ -922,6 +976,9 @@
                         <td style="color:var(--text);">${item.filename}</td>
                         <td>${item.time}</td>
                         <td>${item.size}</td>
+                        <td class="notes" style="font-size:11px;" onclick="inlineEdit(this, 'backup', '${item.filename}')">
+                            ${item.note === '-' || item.note === '' || !item.note ? '<span style="color:#4e545d">编辑</span>' : item.note}
+                        </td>
                         <td style="text-align:right">
                             <div class="link-group" style="justify-content:flex-end">
                                 <span class="link-btn" onclick="importBackup('${dbName}', '${item.filename}')">导入</span>
@@ -933,9 +990,9 @@
             }
             html += `</tbody></table>
                     <div style="padding:10px; display:flex; justify-content:space-between; align-items:center;">
-                        <div style="color:var(--text-dim); font-size:11px;">共 ${total} 条数据</div>
+                        <div style="color:var(--text-dim); font-size:11px;">共 ${total} 条数据 ${keyword ? '(已过滤)' : ''}</div>
                         <div class="modal-pagination">
-                            ${renderModalPagination(totalPages, page, `showImportManager('${dbName}', %p%)`)}
+                            ${renderModalPagination(totalPages, page, `showImportManager('${dbName}', %p%, '${keyword}', ${pageSize})`, pageSize, `showImportManager('${dbName}', 1, '${keyword}', %s%)`)}
                         </div>
                     </div>
                 </div>

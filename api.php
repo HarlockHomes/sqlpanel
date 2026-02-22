@@ -39,14 +39,12 @@ if ($action === 'login') {
     die(json_encode(['code' => 401, 'msg' => '密码错误']));
 }
 
-// 自动备份外部触发验证
-if ($action === 'auto') {
-    $key = $_REQUEST['key'] ?? '';
-    if (!$key || $key !== $config['cron_key']) {
-        die(json_encode(['code' => 403, 'msg' => '密钥验证失败']));
-    }
-    // 密钥正确，允许继续执行下方的 5. 路由分发
-} elseif (!$isLogged) {
+// 认证逻辑：两种方式均可通过验证
+// 1. Session 登录（来自面板 UI）
+// 2. cron_key 密钥（来自外部定时任务/脚本）
+$hasCronKey = isset($_REQUEST['key']) && $_REQUEST['key'] === $config['cron_key'];
+
+if (!$isLogged && !$hasCronKey) {
     die(json_encode(['code' => 403, 'msg' => '未登录']));
 }
 
@@ -86,6 +84,9 @@ function calculateNextRun($startHour, $intervalHours) {
  * 支持 MySQL 5.5, 5.7, 8.0, 9.2 以及 MariaDB
  */
 function build_mysqldump_cmd($config, $dbName, $savePath) {
+    if (!empty($config['db_pass'])) {
+        putenv("MYSQL_PWD=" . $config['db_pass']);
+    }
     $mysqldump = '"' . rtrim($config['mysql_bin'], '\\/') . '/mysqldump.exe"';
     
     // 探测版本信息
@@ -97,7 +98,6 @@ function build_mysqldump_cmd($config, $dbName, $savePath) {
         "--host=" . $config['db_host'],
         "--port=" . $config['db_port'],
         "--user=" . $config['db_user'],
-        "--password=" . $config['db_pass'],
         "--skip-lock-tables",
         "--events",
         "--routines",
@@ -112,7 +112,8 @@ function build_mysqldump_cmd($config, $dbName, $savePath) {
     }
     
     $fullArgs = implode(" ", $args);
-    return "{$mysqldump} {$fullArgs} \"{$dbName}\" > \"{$savePath}\" 2>&1";
+    // 核心修复：2>&1 放在 > 前面，使 stderr 进入 exec 的 $output，而 stdout (SQL) 进入文件
+    return "{$mysqldump} {$fullArgs} \"{$dbName}\" 2>&1 > \"{$savePath}\"";
 }
 
 // 4. 数据库连接句柄
@@ -404,7 +405,7 @@ switch ($action) {
         try {
             $sql = "SELECT SCHEMA_NAME as db_name, DEFAULT_CHARACTER_SET_NAME as charset 
                     FROM information_schema.SCHEMATA 
-                    WHERE SCHEMA_NAME NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')";
+                    WHERE SCHEMA_NAME NOT IN ('information_schema', 'performance_schema', 'sys')";
             $stmt = $db->query($sql);
             $list = $stmt->fetchAll();
 
@@ -595,10 +596,26 @@ switch ($action) {
                 if (strpos($file, '.sql') !== false) {
                     if ($dbName && strpos($file, $dbName . '_') !== 0) continue;
                     $fullPath = $config['backup_path'] . '/' . $file;
+                    $mtime = filemtime($fullPath);
+
+                    // 方案 B：实时无痕清理逻辑
+                    // 如果文件以警告信息开头，则进行清理并还原日期
+                    $fh = fopen($fullPath, 'r');
+                    $firstLine = fgets($fh);
+                    fclose($fh);
+
+                    if (strpos($firstLine, 'mysqldump: [Warning]') === 0) {
+                        $content = file_get_contents($fullPath);
+                        $lines = explode("\n", $content);
+                        array_shift($lines); // 移除第一行
+                        file_put_contents($fullPath, implode("\n", $lines));
+                        touch($fullPath, $mtime); // 关键：还原原始修改时间
+                    }
+
                     $backups[] = [
                         'filename' => $file,
                         'size' => round(filesize($fullPath) / 1024, 2) . ' KB',
-                        'time' => date('Y-m-d H:i:s', filemtime($fullPath)),
+                        'time' => date('Y-m-d H:i:s', $mtime),
                         'note' => $bnotes[$file] ?? '-'
                     ];
                 }
@@ -619,8 +636,11 @@ switch ($action) {
         $startTime = time();
         $startStr = date('Y-m-d H:i:s');
         
+        if (!empty($config['db_pass'])) {
+            putenv("MYSQL_PWD=" . $config['db_pass']);
+        }
         $mysql = '"' . $config['mysql_bin'] . '/mysql.exe"';
-        $cmd = "{$mysql} -h{$config['db_host']} -P{$config['db_port']} -u{$config['db_user']} -p{$config['db_pass']} {$dbName} < \"{$filePath}\" 2>&1";
+        $cmd = "{$mysql} -h{$config['db_host']} -P{$config['db_port']} -u{$config['db_user']} {$dbName} < \"{$filePath}\" 2>&1";
         
         exec($cmd, $output, $returnVar);
         $endTime = time();
